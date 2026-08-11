@@ -21,8 +21,18 @@ class DashboardService
             'stock_en_transit_total'    => (int) Produit::sum('stock_en_transit'),
             'stock_disponible_total'    => (int) Produit::sum(DB::raw('(quantite + stock_en_transit) - stock_reserve')),
             'stock_reserve_total'       => (int) Produit::sum('stock_reserve'),
-            'low_stock_count' => Produit::whereRaw('(quantite + stock_en_transit - stock_reserve) <= seuil_min')->count(),
-            'active_alerts' => Alerte::where('est_active', true)->count(),
+            'low_stock_count' => Produit::whereRaw('(quantite + stock_en_transit - stock_reserve) <= seuil_min')
+                ->when(!auth()->user()->hasRole('admin'), function ($query) {
+                    $query->whereHas('mouvementStock', function ($sq) {
+                        $sq->where('utilisateur_id', auth()->id());
+                    });
+                })->count(),
+            'active_alerts' => Alerte::where('est_active', true)
+                ->when(!auth()->user()->hasRole('admin'), function ($query) {
+                    $query->whereHas('produit.mouvementStock', function ($sq) {
+                        $sq->where('utilisateur_id', auth()->id());
+                    });
+                })->count(),
             'pending_orders' => Commande::where('statut', 'en_attente')->count(),
             'total_stock_value' => (float) Produit::select(DB::raw('SUM(quantite * prix) as value'))->value('value'),
             'movements_this_month' => MouvementStock::whereMonth('date_mouvement', now()->month)
@@ -115,10 +125,15 @@ class DashboardService
                     ];
                 })->first(),
             'low_stock_list' => Produit::whereRaw('(quantite + stock_en_transit - stock_reserve) <= seuil_min')
+                ->when(!auth()->user()->hasRole('admin'), function ($query) {
+                    $query->whereHas('mouvementStock', function ($sq) {
+                        $sq->where('utilisateur_id', auth()->id());
+                    });
+                })
                 ->orderByRaw('quantite + stock_en_transit - stock_reserve')
                 ->take(5)
                 ->get(['id', 'nom', 'quantite', 'seuil_min', 'stock_reserve', 'stock_en_transit']),
-            'upcoming_orders' => Commande::whereIn('statut', ['en_attente', 'en_transit'])
+            'upcoming_orders' => auth()->user()->hasRole('admin') ? Commande::whereIn('statut', ['en_attente', 'en_transit'])
                 ->whereNotNull('date_prevue_livraison')
                 ->with('fournisseur:id,nom')
                 ->orderBy('date_prevue_livraison')
@@ -132,9 +147,12 @@ class DashboardService
                         'date_livraison' => $c->date_prevue_livraison->format('Y-m-d'),
                         'statut' => $c->statut,
                     ];
-                }),
+                }) : collect([]),
             'upcoming_liberations' => MouvementStock::where('type', 'reservation')
                 ->where('date_expiration', '>=', now()->startOfDay())
+                ->when(!auth()->user()->hasRole('admin'), function ($query) {
+                    $query->where('utilisateur_id', auth()->id());
+                })
                 ->with('produit:id,nom', 'utilisateur:id,name')
                 ->orderBy('date_expiration')
                 ->take(10)
@@ -169,9 +187,16 @@ class DashboardService
                 ->select(DB::raw("SUM(CASE WHEN type = 'entree' THEN quantite ELSE -quantite END) as net"))
                 ->value('net') ?? 0;
 
+            $startOfDay = now()->subDays($i)->startOfDay();
+
+            $entries = MouvementStock::whereBetween('cree_le', [$startOfDay, $date])
+                ->where('type', 'entree')
+                ->sum('quantite');
+
             $history[] = [
                 'day' => strtoupper($label),
-                'value' => max(0, $currentStock - $netMovementsAfter)
+                'value' => max(0, $currentStock - $netMovementsAfter),
+                'entries' => (int) $entries
             ];
         }
 

@@ -16,6 +16,12 @@ class AlerteController extends Controller
     {
         $query = Alerte::query();
         
+        if (!auth()->user()->hasRole('admin')) {
+            $query->whereHas('produit.mouvementStock', function ($q) {
+                $q->where('utilisateur_id', auth()->id());
+            });
+        }
+        
         if ($request->has('est_active')) {
             $query->where('est_active', $request->boolean('est_active'));
         }
@@ -55,9 +61,15 @@ class AlerteController extends Controller
      */
     public function actives()
     {
-        return AlerteResource::collection(
-            Alerte::where('est_active', true)->with('produit')->latest('declenche_le')->get()
-        );
+        $query = Alerte::where('est_active', true)->with('produit')->latest('declenche_le');
+
+        if (!auth()->user()->hasRole('admin')) {
+            $query->whereHas('produit.mouvementStock', function ($q) {
+                $q->where('utilisateur_id', auth()->id());
+            });
+        }
+
+        return AlerteResource::collection($query->get());
     }
 
     /**
